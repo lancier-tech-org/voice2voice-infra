@@ -1,0 +1,65 @@
+###############################################################################
+# VM Start/Stop — manual dispatch for cost control
+###############################################################################
+
+name: VM Start/Stop
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: 'Action to perform'
+        required: true
+        type: choice
+        options:
+          - start
+          - stop
+
+env:
+  RESOURCE_GROUP: v2v-prod-centralindia
+  VM_NAME: v2v-prod-vm
+
+jobs:
+  vm-action:
+    name: VM ${{ github.event.inputs.action }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Azure Login
+        uses: azure/login@v2
+        with:
+          creds: |
+            {
+              "clientId": "${{ secrets.ARM_CLIENT_ID }}",
+              "clientSecret": "${{ secrets.ARM_CLIENT_SECRET }}",
+              "subscriptionId": "${{ secrets.ARM_SUBSCRIPTION_ID }}",
+              "tenantId": "${{ secrets.ARM_TENANT_ID }}"
+            }
+
+      - name: Start VM
+        if: github.event.inputs.action == 'start'
+        run: |
+          az vm start \
+            --resource-group "${{ env.RESOURCE_GROUP }}" \
+            --name "${{ env.VM_NAME }}"
+          
+          IP=$(az vm show \
+            --resource-group "${{ env.RESOURCE_GROUP }}" \
+            --name "${{ env.VM_NAME }}" \
+            --show-details \
+            --query publicIps -o tsv)
+          
+          echo "## VM Started ✅" >> $GITHUB_STEP_SUMMARY
+          echo "- **Public IP:** ${IP}" >> $GITHUB_STEP_SUMMARY
+          echo "- **SSH:** \`ssh v2vadmin@${IP}\`" >> $GITHUB_STEP_SUMMARY
+          echo "- **App:** https://v2v.lancieretech.com" >> $GITHUB_STEP_SUMMARY
+
+      - name: Stop VM
+        if: github.event.inputs.action == 'stop'
+        run: |
+          az vm deallocate \
+            --resource-group "${{ env.RESOURCE_GROUP }}" \
+            --name "${{ env.VM_NAME }}"
+          
+          echo "## VM Stopped (Deallocated) ⏹️" >> $GITHUB_STEP_SUMMARY
+          echo "No compute charges while stopped." >> $GITHUB_STEP_SUMMARY

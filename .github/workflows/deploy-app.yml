@@ -1,0 +1,75 @@
+###############################################################################
+# Deploy Application — SSH into VM, pull latest code, rebuild container
+###############################################################################
+
+name: Deploy Application
+
+on:
+  workflow_dispatch:
+    inputs:
+      app_repo_branch:
+        description: 'Branch of voice2voice app repo to deploy'
+        required: true
+        default: 'main'
+        type: string
+
+jobs:
+  deploy:
+    name: Deploy to Azure VM
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Deploy via SSH
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.VM_PUBLIC_IP }}
+          username: ${{ secrets.VM_ADMIN_USERNAME }}
+          key: ${{ secrets.VM_SSH_PRIVATE_KEY }}
+          script: |
+            set -euo pipefail
+            
+            APP_DIR="/home/v2vadmin/voice2voice"
+            BRANCH="${{ github.event.inputs.app_repo_branch }}"
+            
+            echo "=== Deploying Voice2Voice (branch: ${BRANCH}) ==="
+            
+            # Clone or pull latest
+            if [ -d "${APP_DIR}/.git" ]; then
+              cd "${APP_DIR}"
+              git fetch origin
+              git checkout "${BRANCH}"
+              git pull origin "${BRANCH}"
+            else
+              git clone -b "${BRANCH}" \
+                https://github.com/lancier-tech-org/voice2voice.git "${APP_DIR}"
+              cd "${APP_DIR}"
+            fi
+            
+            # Copy infra docker files if not present in app repo
+            if [ ! -f "${APP_DIR}/docker/Dockerfile" ]; then
+              echo "Copying Docker config from infra repo..."
+              mkdir -p "${APP_DIR}/docker"
+              # These should already be in the app repo; this is a fallback
+            fi
+            
+            # Build and restart
+            echo "Building and starting container..."
+            cd "${APP_DIR}"
+            docker compose -f docker/docker-compose.yml down --remove-orphans || true
+            docker compose -f docker/docker-compose.yml up -d --build
+            
+            # Wait for health
+            echo "Waiting for health check..."
+            for i in $(seq 1 30); do
+              if curl -sf http://localhost:8000/health > /dev/null 2>&1; then
+                echo "=== Application is healthy! ==="
+                curl -s http://localhost:8000/health | python3 -m json.tool
+                exit 0
+              fi
+              echo "  Waiting... (${i}/30)"
+              sleep 10
+            done
+            
+            echo "ERROR: Health check failed after 5 minutes"
+            docker compose -f docker/docker-compose.yml logs --tail=50
+            exit 1
